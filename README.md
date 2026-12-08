@@ -103,6 +103,19 @@ results; re-run it manually with the first run's id to check retention.
 The build uses a relative base path, so it works at `https://<user>.github.io/Splittio/` or any other
 static host (GitLab/Codeberg Pages) without configuration.
 
+## Releasing
+
+The tag is the version: there is no version-bump PR. In GitHub, open
+**Actions → Release → Run workflow** on `main` and pick `patch`, `minor` or
+`major` (or type an exact version). The workflow tags `main` as `vX.Y.Z`,
+builds it with that version, and publishes a GitHub release with the built
+app as a zip. Pushing a `vX.Y.Z` tag yourself does the same.
+
+The release notes are the descriptions of the pull requests merged since the
+previous tag (`scripts/release-notes.mjs`), so write PR descriptions for the
+people who will read the release. `version` in `package.json` is not kept up
+to date in git.
+
 ## Licence
 
 MIT. Calculation code and tests ported from [Spliit](https://github.com/spliit-app/spliit) (MIT).
