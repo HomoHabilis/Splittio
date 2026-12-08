@@ -1,6 +1,6 @@
 {
   "name": "splittio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Serverless, end-to-end encrypted expense splitting PWA that syncs over Nostr relays",
   "license": "MIT",
