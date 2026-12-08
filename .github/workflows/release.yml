@@ -1,0 +1,134 @@
+# Releases are cut from a tag; the tag is the version. No version-bump PR.
+#
+# Two ways to release:
+#  - Actions → Release → Run workflow, pick patch/minor/major (or type an exact
+#    version). The workflow tags main's head as vX.Y.Z, then builds and releases.
+#  - Or push a tag yourself: git tag v1.2.3 && git push origin v1.2.3
+#
+# The version in package.json is not maintained in git: the build writes the
+# tag's version into it before building. Release notes are built from the
+# descriptions of the PRs merged since the previous v* tag
+# (scripts/release-notes.mjs).
+name: Release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the last version to increase
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Exact version instead (e.g. 0.2.0); overrides bump
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  # Decides the version, and creates the tag when started by hand.
+  # No npm code runs here.
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: v
+        env:
+          BUMP: ${{ inputs.bump }}
+          EXACT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::Run the release from main."; exit 1
+            fi
+            last=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n1)
+            # Before the first tag, start from package.json's version.
+            base=${last#v}; base=${base:-$(node -p "require('./package.json').version")}
+            if [ -n "$EXACT" ]; then
+              next=${EXACT#v}
+            else
+              IFS=. read -r ma mi pa <<<"${base%%-*}"
+              case "$BUMP" in
+                major) next="$((ma+1)).0.0" ;;
+                minor) next="$ma.$((mi+1)).0" ;;
+                *)     next="$ma.$mi.$((pa+1))" ;;
+              esac
+            fi
+            tag="v$next"
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "::error::Tag $tag already exists."; exit 1
+            fi
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
+          fi
+          version=${tag#v}
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$tag is not a vX.Y.Z version tag."; exit 1
+          fi
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "Releasing $tag" >>"$GITHUB_STEP_SUMMARY"
+
+  # Builds the tagged code with the tag's version. Read-only, like CI.
+  build:
+    needs: tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+        env:
+          VERSION: ${{ needs.tag.outputs.version }}
+      - run: npm test
+      - run: npx vite build
+      - run: npm run size
+      - run: cd dist && zip -qr "../splittio-${{ needs.tag.outputs.tag }}.zip" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-zip
+          path: splittio-${{ needs.tag.outputs.tag }}.zip
+
+  # Writes the notes and publishes the GitHub release. No npm code runs here.
+  release:
+    needs: [tag, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-zip
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          node scripts/release-notes.mjs "$TAG" > notes.md
+          cat notes.md >>"$GITHUB_STEP_SUMMARY"
+          gh release create "$TAG" "splittio-$TAG.zip" \
+            --title "Splittio $TAG" --notes-file notes.md --verify-tag
